@@ -1922,6 +1922,62 @@
       activeChart: null
     };
 
+    const SHEET_API_URL = 'https://script.google.com/macros/s/AKfycbz2I7PSV33-aQSzKEcHpd04-i8fHiSc27ZafhEWm9Wvyf7-Rx4RrVCuanNljIlCDcxkNQ/exec';
+    let sheetPassword = '';
+
+    async function callSheetApi(payload) {
+      const res = await fetch(SHEET_API_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({ ...payload, password: sheetPassword })
+      });
+      return res.json();
+    }
+
+    async function loadSheetDataIntoApp() {
+      const res = await callSheetApi({ action: 'load_all' });
+      if (!res.ok) return res;
+
+      (res.pw_data || []).forEach(r => {
+        const scId = r.scId;
+        if (!scId) return;
+        if (!PW_RECORDS_BY_SC[scId]) PW_RECORDS_BY_SC[scId] = [];
+        const hrpArr = String(r.hrpConditions || '').split(' | ').map(x => x.trim()).filter(Boolean);
+        const pwObj = {
+          id: 'pw_sheet_' + r.rchId,
+          rchId: String(r.rchId).toUpperCase(),
+          name: r.name,
+          husband: r.husband,
+          age: Number(r.age) || 23,
+          gaWeeks: Number(r.gaWeeks) || 12,
+          anc1: r.anc1 || 'upcoming',
+          anc2: r.anc2 || 'upcoming',
+          anc3: r.anc3 || 'upcoming',
+          anc4: r.anc4 || 'upcoming',
+          isLateReg: String(r.isLateReg).toUpperCase() === 'TRUE',
+          isHRP: hrpArr.length > 0 || Number(r.hbLatest) < 7.0,
+          hrpConditions: hrpArr,
+          hbLatest: Number(r.hbLatest) || 10.5,
+          hbSeverity: getHbSeverity(Number(r.hbLatest) || 10.5),
+          village: r.village || '',
+          supervisorRemarks: []
+        };
+        const idx = PW_RECORDS_BY_SC[scId].findIndex(p => p.rchId === pwObj.rchId);
+        if (idx >= 0) PW_RECORDS_BY_SC[scId][idx] = { ...PW_RECORDS_BY_SC[scId][idx], ...pwObj };
+        else PW_RECORDS_BY_SC[scId].unshift(pwObj);
+
+        syncAllViewStoresForSc(scId, r.blockId);
+      });
+
+      (res.unregistered || []).forEach(u => {
+        if (!UNREGISTERED_PW.some(x => x.id === u.id)) {
+          UNREGISTERED_PW.unshift(u);
+        }
+      });
+
+      return res;
+    }
+
     try {
       const saved = localStorage.getItem('sambalpur_mch_tasks_v1');
       if (saved) state.tasks = JSON.parse(saved);
@@ -5458,6 +5514,17 @@
             }
 
             syncAllViewStoresForSc(m.scMeta.id, m.blk.id);
+            callSheetApi({
+              action: 'upsert_pw',
+              record: { ...m.pw, blockId: m.blk.id, scId: m.scMeta.id }
+            });
+            callSheetApi({
+              action: 'add_visit',
+              record: {
+                rchId: m.pw.rchId, date, facility: facName, source: state.entryFacilityType,
+                portalId, visitType: testLabel, tests: result, medicines: meds, notes
+              }
+            });
             showToast(`Updated ${m.pw.name} — synced live to View Data`);
             render();
           });
@@ -5554,6 +5621,10 @@
           PW_RECORDS_BY_SC[s.id].unshift(newPw);
 
           syncAllViewStoresForSc(s.id, b.id);
+          callSheetApi({
+            action: 'upsert_pw',
+            record: { ...newPw, blockId: b.id, scId: s.id, lmpDate: lmpStr, regDate: regStr }
+          });
           showToast(`Created profile for ${newPw.name} (${newPw.rchId}) — synced to View Data!`);
           state.matchedEntryRch = { pw: newPw, blk: b, scMeta: s };
           state.entryPath = 'rch';
@@ -5597,6 +5668,7 @@
             notes: (document.getElementById('nrNotes').value.trim() || `Forwarded to ${b.name} / ${s.name} for early RCH registration.`) + (hrpPick.selected.length ? ` | HRP: ${hrpPick.selected.join(', ')}${hrpPick.otherText ? ' (' + hrpPick.otherText + ')' : ''}` : '')
           };
           UNREGISTERED_PW.unshift(newRec);
+          callSheetApi({ action: 'add_unregistered', record: newRec });
           showToast(`Forwarded ${newRec.name} to ${s.name} (${b.name})`);
           e.target.reset();
           fillSc();
@@ -5627,22 +5699,37 @@
     document.getElementById('btnHomeEntryData').addEventListener('click', () => openLoginModal('entry'));
     document.getElementById('btnCloseLogin').addEventListener('click', closeLoginModal);
 
-    document.getElementById('loginForm').addEventListener('submit', e => {
+    document.getElementById('loginForm').addEventListener('submit', async e => {
       e.preventDefault();
       const u = document.getElementById('loginUser').value.trim();
       const p = document.getElementById('loginPass').value.trim();
-      if (u === 'admin' && p === 'admin') {
-        state.isAuthenticated = true;
-        state.appMode = state.pendingLoginMode;
-        state.level = 'district';
-        state.entryFacilityType = null;
-        state.matchedEntryRch = null;
-        closeLoginModal();
-        render();
-        showToast(`Logged in as admin (${state.appMode === 'entry' ? 'Data Entry' : 'View Data'})`);
-      } else {
-        document.getElementById('loginError').classList.remove('hidden');
+      const errEl = document.getElementById('loginError');
+      errEl.classList.add('hidden');
+
+      sheetPassword = p;
+      try {
+        const check = await loadSheetDataIntoApp();
+        if (!check.ok) {
+          sheetPassword = '';
+          errEl.textContent = check.error || 'Invalid password. Access denied.';
+          errEl.classList.remove('hidden');
+          return;
+        }
+      } catch (err) {
+        sheetPassword = '';
+        errEl.textContent = 'Connection failed. Check your Apps Script /exec URL.';
+        errEl.classList.remove('hidden');
+        return;
       }
+
+      state.isAuthenticated = true;
+      state.appMode = state.pendingLoginMode;
+      state.level = 'district';
+      state.entryFacilityType = null;
+      state.matchedEntryRch = null;
+      closeLoginModal();
+      render();
+      showToast(`Logged in as ${u || 'user'} (${state.appMode === 'entry' ? 'Data Entry' : 'View Data'})`);
     });
 
     document.getElementById('btnSwitchMode').addEventListener('click', () => {
