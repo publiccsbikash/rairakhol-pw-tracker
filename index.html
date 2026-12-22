@@ -1,0 +1,261 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Rairakhol Block — PW Live Tracker</title>
+  <style>
+    body { font-family: system-ui, sans-serif; background: #f4f6f9; margin: 0; padding: 16px; color: #1f2937; }
+    .card { max-width: 1000px; margin: 0 auto 16px; background: #fff; padding: 20px; border-radius: 10px; box-shadow: 0 2px 8px rgba(0,0,0,0.06); }
+    h1, h2 { margin-top: 0; }
+    .row { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; margin-bottom: 12px; }
+    input, select, button { padding: 10px; border: 1px solid #d1d5db; border-radius: 6px; font-size: 14px; }
+    button { background: #0f766e; color: #fff; border: none; cursor: pointer; font-weight: 600; }
+    button:hover { background: #115e59; }
+    button.secondary { background: #4b5563; }
+    button.edit { background: #2563eb; padding: 6px 10px; font-size: 12px; margin-right: 4px; }
+    button.danger { background: #dc2626; padding: 6px 10px; font-size: 12px; }
+    table { width: 100%; border-collapse: collapse; margin-top: 12px; font-size: 13px; }
+    th, td { border-bottom: 1px solid #e5e7eb; padding: 8px; text-align: left; white-space: nowrap; }
+    th { background: #f9fafb; }
+    .hidden { display: none; }
+    .error { color: #b91c1c; font-size: 13px; margin-top: 6px; }
+    .status { color: #047857; font-size: 13px; margin-top: 6px; }
+    .table-wrap { overflow-x: auto; }
+  </style>
+</head>
+<body>
+
+  <!-- LOGIN SCREEN -->
+  <div id="loginBox" class="card">
+    <h1>Rairakhol PW Live Tracker</h1>
+    <p>Enter your password to load and update records from the private Google Sheet.</p>
+    <div class="row">
+      <input type="password" id="passwordInput" placeholder="Enter password" />
+      <button onclick="login()">Unlock Tracker</button>
+    </div>
+    <div id="loginError" class="error"></div>
+  </div>
+
+  <!-- TRACKER DASHBOARD -->
+  <div id="appBox" class="hidden">
+    <div class="card">
+      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:12px;">
+        <h2 id="formTitle" style="margin:0;">Add PW Record</h2>
+        <div>
+          <button class="secondary" onclick="loadRecords()">Refresh Live Data</button>
+          <button class="secondary" onclick="logout()">Lock / Logout</button>
+        </div>
+      </div>
+
+      <input type="hidden" id="editId" />
+      <div class="row">
+        <input id="name" placeholder="Beneficiary Name" />
+        <input id="subcentre" placeholder="Subcentre" />
+        <input id="mobile" placeholder="Mobile Number" />
+        <input id="lmp_date" type="date" title="LMP Date" />
+        <input id="edd_date" type="date" title="EDD Date" />
+        <select id="high_risk">
+          <option value="No">High Risk: No</option>
+          <option value="Yes">High Risk: Yes</option>
+        </select>
+        <select id="anc_status">
+          <option value="Pending">ANC: Pending</option>
+          <option value="1st ANC">ANC: 1st</option>
+          <option value="2nd ANC">ANC: 2nd</option>
+          <option value="3rd ANC">ANC: 3rd</option>
+          <option value="4th ANC">ANC: 4th</option>
+        </select>
+      </div>
+
+      <button id="saveBtn" onclick="saveRecord()">Save to Google Sheet</button>
+      <button id="cancelBtn" class="secondary hidden" onclick="resetForm()">Cancel Edit</button>
+      <div id="appStatus" class="status"></div>
+      <div id="appError" class="error"></div>
+    </div>
+
+    <div class="card">
+      <h2>Live Records (<span id="count">0</span>)</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Name</th>
+              <th>Subcentre</th>
+              <th>Mobile</th>
+              <th>LMP</th>
+              <th>EDD</th>
+              <th>High Risk</th>
+              <th>ANC</th>
+              <th>Updated</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody id="recordsBody"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    // Replace the placeholder below with your Apps Script Web App URL (ending in /exec)
+    const API_URL = 'YOUR_APPS_SCRIPT_EXEC_URL';
+    let currentPassword = '';
+    let cachedRecords = [];
+
+    async function callApi(payload) {
+      const res = await fetch(API_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({ ...payload, password: currentPassword })
+      });
+      return res.json();
+    }
+
+    async function login() {
+      const pw = document.getElementById('passwordInput').value.trim();
+      const errEl = document.getElementById('loginError');
+      errEl.textContent = '';
+      if (!pw) {
+        errEl.textContent = 'Please enter a password.';
+        return;
+      }
+      currentPassword = pw;
+      try {
+        const data = await callApi({ action: 'list' });
+        if (!data.ok) {
+          currentPassword = '';
+          errEl.textContent = data.error || 'Access denied.';
+          return;
+        }
+        document.getElementById('loginBox').classList.add('hidden');
+        document.getElementById('appBox').classList.remove('hidden');
+        cachedRecords = data.records || [];
+        renderTable(cachedRecords);
+      } catch (e) {
+        errEl.textContent = 'Connection failed. Double-check your /exec Web App URL.';
+      }
+    }
+
+    function logout() {
+      currentPassword = '';
+      cachedRecords = [];
+      document.getElementById('passwordInput').value = '';
+      document.getElementById('recordsBody').innerHTML = '';
+      resetForm();
+      document.getElementById('appBox').classList.add('hidden');
+      document.getElementById('loginBox').classList.remove('hidden');
+    }
+
+    async function loadRecords() {
+      document.getElementById('appStatus').textContent = 'Loading...';
+      document.getElementById('appError').textContent = '';
+      const data = await callApi({ action: 'list' });
+      if (!data.ok) {
+        document.getElementById('appError').textContent = data.error || 'Load failed.';
+        return;
+      }
+      cachedRecords = data.records || [];
+      renderTable(cachedRecords);
+      document.getElementById('appStatus').textContent = 'Synced live from Google Sheet.';
+    }
+
+    async function saveRecord() {
+      const id = document.getElementById('editId').value;
+      const name = document.getElementById('name').value.trim();
+      if (!name) {
+        document.getElementById('appError').textContent = 'Name is required.';
+        return;
+      }
+      document.getElementById('appError').textContent = '';
+      document.getElementById('appStatus').textContent = id ? 'Updating...' : 'Saving...';
+
+      const record = {
+        id,
+        name,
+        subcentre: document.getElementById('subcentre').value.trim(),
+        mobile: document.getElementById('mobile').value.trim(),
+        lmp_date: document.getElementById('lmp_date').value,
+        edd_date: document.getElementById('edd_date').value,
+        high_risk: document.getElementById('high_risk').value,
+        anc_status: document.getElementById('anc_status').value
+      };
+
+      const data = await callApi({ action: id ? 'update' : 'add', record });
+      if (!data.ok) {
+        document.getElementById('appError').textContent = data.error || 'Save failed.';
+        return;
+      }
+
+      resetForm();
+      await loadRecords();
+      document.getElementById('appStatus').textContent = data.message || 'Saved.';
+    }
+
+    function startEdit(id) {
+      const r = cachedRecords.find(x => String(x.id) === String(id));
+      if (!r) return;
+      document.getElementById('editId').value = r.id;
+      document.getElementById('name').value = r.name || '';
+      document.getElementById('subcentre').value = r.subcentre || '';
+      document.getElementById('mobile').value = r.mobile || '';
+      document.getElementById('lmp_date').value = r.lmp_date || '';
+      document.getElementById('edd_date').value = r.edd_date || '';
+      document.getElementById('high_risk').value = r.high_risk || 'No';
+      document.getElementById('anc_status').value = r.anc_status || 'Pending';
+      document.getElementById('formTitle').textContent = 'Edit PW Record';
+      document.getElementById('saveBtn').textContent = 'Update Record';
+      document.getElementById('cancelBtn').classList.remove('hidden');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+
+    function resetForm() {
+      ['editId', 'name', 'subcentre', 'mobile', 'lmp_date', 'edd_date'].forEach(id => {
+        document.getElementById(id).value = '';
+      });
+      document.getElementById('high_risk').value = 'No';
+      document.getElementById('anc_status').value = 'Pending';
+      document.getElementById('formTitle').textContent = 'Add PW Record';
+      document.getElementById('saveBtn').textContent = 'Save to Google Sheet';
+      document.getElementById('cancelBtn').classList.add('hidden');
+    }
+
+    async function deleteRecord(id) {
+      if (!confirm('Delete this record from the Google Sheet?')) return;
+      const data = await callApi({ action: 'delete', id });
+      if (!data.ok) {
+        document.getElementById('appError').textContent = data.error || 'Delete failed.';
+        return;
+      }
+      await loadRecords();
+    }
+
+    function escapeHtml(val) {
+      return String(val ?? '').replace(/[&<>"']/g, m => (
+        { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]
+      ));
+    }
+
+    function renderTable(records) {
+      document.getElementById('count').textContent = records.length;
+      const body = document.getElementById('recordsBody');
+      body.innerHTML = records.map(r => `
+        <tr>
+          <td>${escapeHtml(r.name)}</td>
+          <td>${escapeHtml(r.subcentre)}</td>
+          <td>${escapeHtml(r.mobile)}</td>
+          <td>${escapeHtml(r.lmp_date)}</td>
+          <td>${escapeHtml(r.edd_date)}</td>
+          <td>${escapeHtml(r.high_risk)}</td>
+          <td>${escapeHtml(r.anc_status)}</td>
+          <td>${escapeHtml(r.updated_at)}</td>
+          <td>
+            <button class="edit" onclick="startEdit('${escapeHtml(r.id)}')">Edit</button>
+            <button class="danger" onclick="deleteRecord('${escapeHtml(r.id)}')">Delete</button>
+          </td>
+        </tr>
+      `).join('');
+    }
+  </script>
+</body>
+</html>
